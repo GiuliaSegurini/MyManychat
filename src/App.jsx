@@ -520,7 +520,7 @@ function Config({ toast }) {
     // La chiave arriva dal server (sandbox o produzione, secondo i secret della funzione)
     let clientKey = TIKTOK_CLIENT_KEY;
     try { clientKey = (await tiktokApi({ action: 'config' })).client_key || clientKey; } catch (e) { /* uso quella di default */ }
-    const url = `https://www.tiktok.com/v2/auth/authorize/?client_key=${clientKey}&response_type=code&scope=user.info.basic,video.publish&redirect_uri=${encodeURIComponent(TIKTOK_REDIRECT_URI)}&state=${state}`;
+    const url = `https://www.tiktok.com/v2/auth/authorize/?client_key=${clientKey}&response_type=code&scope=user.info.basic,video.publish,video.upload&redirect_uri=${encodeURIComponent(TIKTOK_REDIRECT_URI)}&state=${state}`;
     window.location.href = url;
   };
 
