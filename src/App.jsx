@@ -2008,7 +2008,7 @@ export default function App() {
       <aside className="sidebar">
         <div className="sidebar-logo">
           <div className="logo-icon"><i className="ti ti-brand-instagram" /></div>
-          <div><div className="logo-name">MyChat</div><div className="logo-sub">Instagram DM</div></div>
+          <div><div className="logo-name">Segurini Data Lab</div><div className="logo-sub">Social content</div></div>
         </div>
         <nav className="sidebar-nav">
           {nav.map(n => <button key={n.id} className={`nav-item ${panel === n.id ? 'active' : ''}`} onClick={() => setPanel(n.id)}><i className={`ti ti-${n.icon}`} /><span>{n.label}</span></button>)}
