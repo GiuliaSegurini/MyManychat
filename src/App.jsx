@@ -100,7 +100,7 @@ function LoginScreen({ onLogin, externalError }) {
       <div style={{background:'#1a1d27',padding:'40px',borderRadius:'16px',width:'360px',boxShadow:'0 8px 32px rgba(0,0,0,0.4)'}}>
         <div style={{textAlign:'center',marginBottom:'32px'}}>
           <div style={{fontSize:'32px',marginBottom:'8px'}}>🧠</div>
-          <h1 style={{color:'white',fontSize:'22px',fontWeight:'700',margin:0}}>MyManychat</h1>
+          <h1 style={{color:'white',fontSize:'22px',fontWeight:'700',margin:0}}>Segurini Data Lab</h1>
           <p style={{color:'#888',fontSize:'14px',marginTop:'8px'}}>
             {mode === 'login' ? 'Accedi per continuare' : mode === 'forgot' ? 'Recupera la password' : 'Controlla la tua email'}
           </p>
@@ -681,6 +681,7 @@ function CommentRules({ toast }) {
 
 // ---- TikTok: schermata di pubblicazione conforme alle Content Sharing Guidelines ----
 // Testi in inglese: è la schermata che vedono i revisori TikTok nel video demo.
+// Due modi: "Post now" (Direct Post, scope video.publish) e "Send to TikTok drafts" (scope video.upload).
 const tiktokApi = async (body) => {
   const res = await fetch(`${SUPABASE_URL_NEW}/functions/v1/publish-draft-tiktok`, {
     method: 'POST',
@@ -702,17 +703,24 @@ const TT_PRIVACY_LABELS = {
 function TikTokPostModal({ draft, toast, onClose, onDone }) {
   const [creator, setCreator] = useState(null);
   const [loadErr, setLoadErr] = useState('');
-  const [title, setTitle] = useState((draft.topic || '').slice(0, 90));
+  const [media, setMedia] = useState(draft ? 'photo' : 'video');
+  const [mode, setMode] = useState('direct');
+  const [videoFile, setVideoFile] = useState(null);
+  const [videoUrl, setVideoUrl] = useState('');
+  const [videoSec, setVideoSec] = useState(0);
+  const [title, setTitle] = useState(((draft && draft.topic) || '').slice(0, 90));
   const [description, setDescription] = useState(
-    [draft.caption_suggestion, draft.cta_suggestion, (draft.hashtags || []).join(' ')].filter(Boolean).join('\n\n').slice(0, 4000)
+    draft ? [draft.caption_suggestion, draft.cta_suggestion, (draft.hashtags || []).join(' ')].filter(Boolean).join('\n\n').slice(0, 4000) : ''
   );
   const [privacy, setPrivacy] = useState('');
   const [allowComment, setAllowComment] = useState(false);
+  const [allowDuet, setAllowDuet] = useState(false);
+  const [allowStitch, setAllowStitch] = useState(false);
   const [autoMusic, setAutoMusic] = useState(false);
   const [disclose, setDisclose] = useState(false);
   const [yourBrand, setYourBrand] = useState(false);
   const [branded, setBranded] = useState(false);
-  const [posting, setPosting] = useState(false);
+  const [posting, setPosting] = useState('');
   const [status, setStatus] = useState('');
 
   useEffect(() => {
@@ -720,123 +728,188 @@ function TikTokPostModal({ draft, toast, onClose, onDone }) {
       .then(d => setCreator(d.creator))
       .catch(e => setLoadErr(e.message));
   }, []);
-
   useEffect(() => { if (branded && privacy === 'SELF_ONLY') setPrivacy(''); }, [branded, privacy]);
+  useEffect(() => () => { if (videoUrl) URL.revokeObjectURL(videoUrl); }, [videoUrl]);
 
+  const pickVideo = (f) => {
+    if (videoUrl) URL.revokeObjectURL(videoUrl);
+    setVideoFile(f || null); setVideoSec(0);
+    setVideoUrl(f ? URL.createObjectURL(f) : '');
+  };
+
+  const isVideo = media === 'video';
+  const direct = mode === 'direct';
+  const maxSec = creator?.max_video_post_duration_sec || 0;
+  const tooLong = isVideo && direct && maxSec && videoSec > maxSec;
+  const tooBig = isVideo && videoFile && videoFile.size > 50 * 1024 * 1024;
   const discloseOk = !disclose || yourBrand || branded;
-  const canPost = creator && privacy && discloseOk && !posting && !status;
+  const mediaOk = isVideo ? !!videoFile && !tooLong && !tooBig : !!draft;
+  const canPost = creator && mediaOk && (!direct || (privacy && discloseOk)) && !posting && !status;
 
   const poll = async (publishId, tries = 0) => {
     try {
-      const s = await tiktokApi({ action: 'status', publish_id: publishId, draft_id: draft.id });
+      const s = await tiktokApi({ action: 'status', publish_id: publishId, draft_id: draft?.id });
       if (s.status === 'PUBLISH_COMPLETE') { setStatus('done'); toast('✅ Published on TikTok'); onDone(); return; }
-      if (s.status === 'FAILED') { setStatus(''); setPosting(false); toast('TikTok: ' + (s.fail_reason || 'publishing failed')); onDone(); return; }
+      if (s.status === 'SEND_TO_USER_INBOX') { setStatus('inbox'); onDone(); return; }
+      if (s.status === 'FAILED') { setStatus(''); setPosting(''); toast('TikTok: ' + (s.fail_reason || 'failed')); onDone(); return; }
     } catch (e) { /* riprovo */ }
-    if (tries < 24) setTimeout(() => poll(publishId, tries + 1), 5000);
+    if (tries < 36) setTimeout(() => poll(publishId, tries + 1), 5000);
     else { setStatus('slow'); onDone(); }
   };
 
   const post = async () => {
-    setPosting(true);
     try {
+      let video_path;
+      if (isVideo) {
+        setPosting('Uploading video…');
+        const ext = (videoFile.name.split('.').pop() || 'mp4').toLowerCase().replace(/[^a-z0-9]/g, '');
+        video_path = `videos/${crypto.randomUUID()}.${ext}`;
+        const { error } = await supabaseAuth.storage.from('tiktok-media').upload(video_path, videoFile, { contentType: videoFile.type || 'video/mp4' });
+        if (error) throw new Error(error.message);
+      }
+      setPosting(direct ? 'Posting…' : 'Sending…');
       const r = await tiktokApi({
-        action: 'publish', draft_id: draft.id, title, description, privacy_level: privacy,
-        allow_comment: allowComment, auto_add_music: autoMusic,
-        brand_organic_toggle: disclose && yourBrand, brand_content_toggle: disclose && branded,
+        action: 'publish', media, mode, draft_id: draft?.id, video_path, title, description,
+        privacy_level: direct ? privacy : undefined,
+        allow_comment: allowComment, allow_duet: allowDuet, allow_stitch: allowStitch, auto_add_music: autoMusic,
+        brand_organic_toggle: direct && disclose && yourBrand, brand_content_toggle: direct && disclose && branded,
       });
       setStatus('processing');
       poll(r.publish_id);
-    } catch (e) { toast('TikTok: ' + e.message); setPosting(false); }
+    } catch (e) { toast('TikTok: ' + e.message); setPosting(''); }
   };
 
   const label = { display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, margin: '6px 0' };
   const muted = { fontSize: 12, color: 'var(--text3)', margin: '4px 0 0' };
+  const seg = (on) => ({ flex: 1, ...(on ? {} : { opacity: 0.6 }) });
+  const interaction = (key, on, set, text) => {
+    const off = creator?.[key];
+    return (
+      <label style={{ ...label, opacity: off ? 0.5 : 1 }}>
+        <input type="checkbox" checked={on && !off} disabled={!creator || off} onChange={e => set(e.target.checked)} />
+        {text}{off ? ' (turned off in your TikTok settings)' : ''}
+      </label>
+    );
+  };
 
   return (
-    <Modal open onClose={onClose} title="Post to TikTok">
+    <Modal open onClose={onClose} title="Share to TikTok">
       <div className="modal-body" style={{ maxHeight: '75vh', overflowY: 'auto' }}>
         {!creator && !loadErr && <p style={muted}>Loading your TikTok account…</p>}
-        {loadErr && <p className="draft-error">{loadErr}. You can't post right now: please try again later or reconnect TikTok in Settings.</p>}
+        {loadErr && <p className="draft-error">{loadErr}. You can't share right now: please try again later or reconnect TikTok in Settings.</p>}
         {creator && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
             {creator.creator_avatar_url && <img src={creator.creator_avatar_url} alt="" style={{ width: 40, height: 40, borderRadius: '50%' }} />}
             <div>
               <div style={{ fontWeight: 600 }}>{creator.creator_nickname}</div>
-              <div style={muted}>Posting to @{creator.creator_username}</div>
+              <div style={muted}>Sharing to @{creator.creator_username}</div>
             </div>
           </div>
         )}
 
-        <img src={draft.generated_image_url} alt="Preview" style={{ width: '100%', borderRadius: 8, marginBottom: 12 }} />
-
-        <div className="form-group">
-          <label>Title ({title.length}/90)</label>
-          <input value={title} maxLength={90} onChange={e => setTitle(e.target.value)} />
+        {draft && (
+          <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+            <button className={`btn btn-sm ${media === 'photo' ? 'btn-primary' : ''}`} style={seg(media === 'photo')} onClick={() => setMedia('photo')}>Draft image</button>
+            <button className={`btn btn-sm ${media === 'video' ? 'btn-primary' : ''}`} style={seg(media === 'video')} onClick={() => setMedia('video')}>Upload a video</button>
+          </div>
+        )}
+        <div style={{ display: 'flex', gap: 8, marginBottom: 6 }}>
+          <button className={`btn btn-sm ${direct ? 'btn-primary' : ''}`} style={seg(direct)} onClick={() => setMode('direct')}>Post now</button>
+          <button className={`btn btn-sm ${!direct ? 'btn-primary' : ''}`} style={seg(!direct)} onClick={() => setMode('draft')}>Send to TikTok drafts</button>
         </div>
-        <div className="form-group">
-          <label>Description ({description.length}/4000)</label>
-          <textarea rows={5} value={description} maxLength={4000} onChange={e => setDescription(e.target.value)} />
-        </div>
-
-        <div className="form-group">
-          <label>Who can view this post</label>
-          <select value={privacy} onChange={e => setPrivacy(e.target.value)} disabled={!creator}>
-            <option value="" disabled>Select…</option>
-            {(creator?.privacy_level_options || []).map(o => (
-              <option key={o} value={o} disabled={branded && o === 'SELF_ONLY'}>
-                {TT_PRIVACY_LABELS[o] || o}{branded && o === 'SELF_ONLY' ? ' (not available for branded content)' : ''}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <label style={{ ...label, opacity: creator?.comment_disabled ? 0.5 : 1 }}>
-          <input type="checkbox" checked={allowComment && !creator?.comment_disabled} disabled={!creator || creator.comment_disabled} onChange={e => setAllowComment(e.target.checked)} />
-          Allow comments{creator?.comment_disabled ? ' (turned off in your TikTok settings)' : ''}
-        </label>
-        <label style={label}>
-          <input type="checkbox" checked={autoMusic} onChange={e => setAutoMusic(e.target.checked)} />
-          Add recommended music
-        </label>
-
-        <div style={{ borderTop: '1px solid var(--border)', marginTop: 12, paddingTop: 12 }}>
-          <label style={label}>
-            <input type="checkbox" checked={disclose} onChange={e => { setDisclose(e.target.checked); if (!e.target.checked) { setYourBrand(false); setBranded(false); } }} />
-            <strong>Disclose commercial content</strong>
-          </label>
-          <p style={muted}>Turn this on if this post promotes yourself, a brand, product or service.</p>
-          {disclose && (
-            <div style={{ paddingLeft: 24, marginTop: 6 }}>
-              <label style={label}>
-                <input type="checkbox" checked={yourBrand} onChange={e => setYourBrand(e.target.checked)} />
-                Your brand
-              </label>
-              <p style={muted}>You are promoting yourself or your own business.</p>
-              <label style={label}>
-                <input type="checkbox" checked={branded} onChange={e => setBranded(e.target.checked)} />
-                Branded content
-              </label>
-              <p style={muted}>You are promoting another brand or a third party.</p>
-              {!discloseOk && <p className="draft-error">You need to indicate if your content promotes yourself, a third party, or both.</p>}
-              {yourBrand && !branded && <p style={muted}>Your photo will be labeled as "Promotional content".</p>}
-              {branded && <p style={muted}>Your photo will be labeled as "Paid partnership".</p>}
-            </div>
-          )}
-        </div>
-
-        <p style={{ ...muted, marginTop: 14 }}>
-          By posting, you agree to TikTok's{' '}
-          {disclose && branded && <><a href="https://www.tiktok.com/legal/page/global/bc-policy/en" target="_blank" rel="noreferrer">Branded Content Policy</a> and </>}
-          <a href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en" target="_blank" rel="noreferrer">Music Usage Confirmation</a>.
+        <p style={{ ...muted, marginBottom: 12 }}>
+          {direct ? 'The post is published on your profile with the settings below.' : 'The content goes to your TikTok inbox: open the TikTok app to edit and post it yourself.'}
         </p>
-        {status === 'processing' && <p style={muted}>Your post is being processed. It can take a few minutes to appear on your TikTok profile.</p>}
-        {status === 'slow' && <p style={muted}>TikTok is still processing your post. It will appear on your profile shortly.</p>}
+
+        {!isVideo && draft && <img src={draft.generated_image_url} alt="Preview" style={{ width: '100%', borderRadius: 8, marginBottom: 12 }} />}
+        {isVideo && (
+          <div className="form-group">
+            <label>Video (MP4, MOV or WebM, up to 50 MB)</label>
+            <input type="file" accept="video/mp4,video/quicktime,video/webm" onChange={e => pickVideo(e.target.files?.[0])} />
+            {videoUrl && <video src={videoUrl} controls style={{ width: '100%', borderRadius: 8, marginTop: 8 }} onLoadedMetadata={e => setVideoSec(Math.round(e.currentTarget.duration || 0))} />}
+            {tooBig && <p className="draft-error">This file is larger than 50 MB.</p>}
+            {tooLong && <p className="draft-error">This video is {videoSec}s long: your account can post videos up to {maxSec}s.</p>}
+          </div>
+        )}
+
+        {direct && (
+          <>
+            {!isVideo && (
+              <div className="form-group">
+                <label>Title ({title.length}/90)</label>
+                <input value={title} maxLength={90} onChange={e => setTitle(e.target.value)} />
+              </div>
+            )}
+            <div className="form-group">
+              <label>{isVideo ? `Caption (${description.length}/2200)` : `Description (${description.length}/4000)`}</label>
+              <textarea rows={5} value={description} maxLength={isVideo ? 2200 : 4000} onChange={e => setDescription(e.target.value)} />
+            </div>
+
+            <div className="form-group">
+              <label>Who can view this post</label>
+              <select value={privacy} onChange={e => setPrivacy(e.target.value)} disabled={!creator}>
+                <option value="" disabled>Select…</option>
+                {(creator?.privacy_level_options || []).map(o => (
+                  <option key={o} value={o} disabled={branded && o === 'SELF_ONLY'}>
+                    {TT_PRIVACY_LABELS[o] || o}{branded && o === 'SELF_ONLY' ? ' (not available for branded content)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {interaction('comment_disabled', allowComment, setAllowComment, 'Allow comments')}
+            {isVideo && interaction('duet_disabled', allowDuet, setAllowDuet, 'Allow Duet')}
+            {isVideo && interaction('stitch_disabled', allowStitch, setAllowStitch, 'Allow Stitch')}
+            {!isVideo && (
+              <label style={label}>
+                <input type="checkbox" checked={autoMusic} onChange={e => setAutoMusic(e.target.checked)} />
+                Add recommended music
+              </label>
+            )}
+
+            <div style={{ borderTop: '1px solid var(--border)', marginTop: 12, paddingTop: 12 }}>
+              <label style={label}>
+                <input type="checkbox" checked={disclose} onChange={e => { setDisclose(e.target.checked); if (!e.target.checked) { setYourBrand(false); setBranded(false); } }} />
+                <strong>Disclose commercial content</strong>
+              </label>
+              <p style={muted}>Turn this on if this post promotes yourself, a brand, product or service.</p>
+              {disclose && (
+                <div style={{ paddingLeft: 24, marginTop: 6 }}>
+                  <label style={label}>
+                    <input type="checkbox" checked={yourBrand} onChange={e => setYourBrand(e.target.checked)} />
+                    Your brand
+                  </label>
+                  <p style={muted}>You are promoting yourself or your own business.</p>
+                  <label style={label}>
+                    <input type="checkbox" checked={branded} onChange={e => setBranded(e.target.checked)} />
+                    Branded content
+                  </label>
+                  <p style={muted}>You are promoting another brand or a third party.</p>
+                  {!discloseOk && <p className="draft-error">You need to indicate if your content promotes yourself, a third party, or both.</p>}
+                  {yourBrand && !branded && <p style={muted}>Your {isVideo ? 'video' : 'photo'} will be labeled as "Promotional content".</p>}
+                  {branded && <p style={muted}>Your {isVideo ? 'video' : 'photo'} will be labeled as "Paid partnership".</p>}
+                </div>
+              )}
+            </div>
+
+            <p style={{ ...muted, marginTop: 14 }}>
+              By posting, you agree to TikTok's{' '}
+              {disclose && branded && <><a href="https://www.tiktok.com/legal/page/global/bc-policy/en" target="_blank" rel="noreferrer">Branded Content Policy</a> and </>}
+              <a href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en" target="_blank" rel="noreferrer">Music Usage Confirmation</a>.
+            </p>
+          </>
+        )}
+
+        {posting && !status && <p style={muted}>{posting}</p>}
+        {status === 'processing' && <p style={muted}>TikTok is processing your content. This can take a few minutes.</p>}
+        {status === 'slow' && <p style={muted}>TikTok is still processing your content. It will appear shortly.</p>}
         {status === 'done' && <p style={{ ...muted, color: '#4ade80' }}>Published. You can find it on your TikTok profile.</p>}
+        {status === 'inbox' && <p style={{ ...muted, color: '#4ade80' }}>Sent. Open the TikTok app and tap the inbox notification to finish and post it.</p>}
       </div>
       <div className="modal-footer">
         <button className="btn" onClick={onClose}>{status ? 'Close' : 'Cancel'}</button>
         <button className="btn btn-primary" onClick={post} disabled={!canPost}>
-          {posting && !status ? 'Posting…' : 'Post'}
+          {posting && !status ? posting : direct ? 'Post' : 'Send to TikTok'}
         </button>
       </div>
     </Modal>
@@ -1058,7 +1131,7 @@ function BozzeVirali({ toast }) {
 
   return (
     <div className="panel">
-      {tiktokDraft && <TikTokPostModal draft={tiktokDraft} toast={toast} onClose={() => setTiktokDraft(null)} onDone={load} />}
+      {tiktokDraft && <TikTokPostModal draft={tiktokDraft.id ? tiktokDraft : null} toast={toast} onClose={() => setTiktokDraft(null)} onDone={load} />}
       <style>{`
         .draft-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px}
         .draft-card{background:var(--bg2);border:1px solid var(--border);border-radius:8px;overflow:hidden;display:flex;flex-direction:column}
@@ -1075,6 +1148,7 @@ function BozzeVirali({ toast }) {
       <div className="panel-header">
         <h1><i className="ti ti-sparkles" /> Bozze virali</h1>
         <div style={{ display: 'flex', gap: 8 }}>
+          <button className="btn" onClick={() => setTiktokDraft({})}><i className="ti ti-brand-tiktok" /> Video su TikTok</button>
           <button className="btn" onClick={syncAnalytics} disabled={syncing}>
             {syncing
               ? <><i className="ti ti-loader-2" style={{ animation: 'spin 1s linear infinite' }} /> Sincronizzazione...</>

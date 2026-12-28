@@ -3,6 +3,6 @@
   "outputDirectory": "build",
   "framework": "create-react-app",
   "rewrites": [
-    { "source": "/tiktok-media/:file", "destination": "https://yczjxadbbfyluxswqjnn.supabase.co/storage/v1/object/public/tiktok-media/:file" }
+    { "source": "/tiktok-media/:path*", "destination": "https://yczjxadbbfyluxswqjnn.supabase.co/storage/v1/object/public/tiktok-media/:path*" }
   ]
 }
