@@ -14,7 +14,8 @@ const FB_LOGIN_CONFIG_ID = '2192704168290362';
 const TIKTOK_CLIENT_KEY = 'awfha6z8vhwuyzsc';
 const TIKTOK_REDIRECT_URI = window.location.origin + '/';
 const REVIEWER_EMAIL = 'tiktok-reviewer@segurinidatalab.online';
-const REVIEWER_SESSION_MAX_MS = 60 * 60 * 1000; // 60 minuti, poi logout forzato anche senza nuovo login
+const REVIEWER_SESSION_MAX_MS = 60 * 60 * 1000; // 60 minuti per accesso, poi logout forzato
+const REVIEWER_MAX_LOGINS = 3; // il revisore TikTok può entrare 3 volte
 
 const supabaseAuth = createClient(SUPABASE_URL_NEW, SUPABASE_ANON_KEY);
 
@@ -1871,12 +1872,17 @@ export default function App() {
     const { data: { subscription } } = supabaseAuth.auth.onAuthStateChange(async (event, session) => {
       if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true);
       if (event === 'SIGNED_IN' && session?.user?.email?.toLowerCase() === REVIEWER_EMAIL) {
-        if (session.user.user_metadata?.reviewer_used) {
+        // Accesso revisore: massimo REVIEWER_MAX_LOGINS accessi, ognuno dura al massimo 60 minuti
+        const uses = Number(session.user.user_metadata?.reviewer_uses || 0);
+        const lastAt = session.user.user_metadata?.reviewer_login_at;
+        // SIGNED_IN può ripartire nella stessa sessione (cambio scheda): non conta come nuovo accesso
+        if (lastAt && Date.now() - new Date(lastAt).getTime() < REVIEWER_SESSION_MAX_MS) { setSession(session); return; }
+        if (uses >= REVIEWER_MAX_LOGINS) {
           await supabaseAuth.auth.signOut();
-          setReviewerBlockedMsg('Questo accesso è monouso ed è già stato utilizzato.');
+          setReviewerBlockedMsg(`This reviewer access has already been used ${REVIEWER_MAX_LOGINS} times.`);
           return;
         }
-        await supabaseAuth.auth.updateUser({ data: { reviewer_used: true, reviewer_login_at: new Date().toISOString() } });
+        await supabaseAuth.auth.updateUser({ data: { reviewer_uses: uses + 1, reviewer_login_at: new Date().toISOString() } });
       }
       setSession(session);
     });
@@ -1890,7 +1896,7 @@ export default function App() {
       const loginAt = session.user.user_metadata?.reviewer_login_at;
       if (loginAt && Date.now() - new Date(loginAt).getTime() > REVIEWER_SESSION_MAX_MS) {
         supabaseAuth.auth.signOut();
-        setReviewerBlockedMsg('Sessione scaduta.');
+        setReviewerBlockedMsg(`Session expired (60 minutes). You can sign in again: ${REVIEWER_MAX_LOGINS} accesses in total.`);
       }
     };
     checkExpiry();
