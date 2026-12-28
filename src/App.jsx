@@ -513,10 +513,13 @@ function Config({ toast }) {
     window.location.href = url;
   };
 
-  const connectTiktok = () => {
+  const connectTiktok = async () => {
     const state = crypto.randomUUID();
     sessionStorage.setItem('tiktok_oauth_state', state);
-    const url = `https://www.tiktok.com/v2/auth/authorize/?client_key=${TIKTOK_CLIENT_KEY}&response_type=code&scope=user.info.basic,video.publish&redirect_uri=${encodeURIComponent(TIKTOK_REDIRECT_URI)}&state=${state}`;
+    // La chiave arriva dal server (sandbox o produzione, secondo i secret della funzione)
+    let clientKey = TIKTOK_CLIENT_KEY;
+    try { clientKey = (await tiktokApi({ action: 'config' })).client_key || clientKey; } catch (e) { /* uso quella di default */ }
+    const url = `https://www.tiktok.com/v2/auth/authorize/?client_key=${clientKey}&response_type=code&scope=user.info.basic,video.publish,video.upload&redirect_uri=${encodeURIComponent(TIKTOK_REDIRECT_URI)}&state=${state}`;
     window.location.href = url;
   };
 
@@ -676,6 +679,170 @@ function CommentRules({ toast }) {
   );
 }
 
+// ---- TikTok: schermata di pubblicazione conforme alle Content Sharing Guidelines ----
+// Testi in inglese: è la schermata che vedono i revisori TikTok nel video demo.
+const tiktokApi = async (body) => {
+  const res = await fetch(`${SUPABASE_URL_NEW}/functions/v1/publish-draft-tiktok`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (data.error) throw new Error(data.error);
+  return data;
+};
+
+const TT_PRIVACY_LABELS = {
+  PUBLIC_TO_EVERYONE: 'Everyone',
+  MUTUAL_FOLLOW_FRIENDS: 'Friends',
+  FOLLOWER_OF_CREATOR: 'Followers',
+  SELF_ONLY: 'Only me',
+};
+
+function TikTokPostModal({ draft, toast, onClose, onDone }) {
+  const [creator, setCreator] = useState(null);
+  const [loadErr, setLoadErr] = useState('');
+  const [title, setTitle] = useState((draft.topic || '').slice(0, 90));
+  const [description, setDescription] = useState(
+    [draft.caption_suggestion, draft.cta_suggestion, (draft.hashtags || []).join(' ')].filter(Boolean).join('\n\n').slice(0, 4000)
+  );
+  const [privacy, setPrivacy] = useState('');
+  const [allowComment, setAllowComment] = useState(false);
+  const [autoMusic, setAutoMusic] = useState(false);
+  const [disclose, setDisclose] = useState(false);
+  const [yourBrand, setYourBrand] = useState(false);
+  const [branded, setBranded] = useState(false);
+  const [posting, setPosting] = useState(false);
+  const [status, setStatus] = useState('');
+
+  useEffect(() => {
+    tiktokApi({ action: 'creator_info' })
+      .then(d => setCreator(d.creator))
+      .catch(e => setLoadErr(e.message));
+  }, []);
+
+  useEffect(() => { if (branded && privacy === 'SELF_ONLY') setPrivacy(''); }, [branded, privacy]);
+
+  const discloseOk = !disclose || yourBrand || branded;
+  const canPost = creator && privacy && discloseOk && !posting && !status;
+
+  const poll = async (publishId, tries = 0) => {
+    try {
+      const s = await tiktokApi({ action: 'status', publish_id: publishId, draft_id: draft.id });
+      if (s.status === 'PUBLISH_COMPLETE') { setStatus('done'); toast('✅ Published on TikTok'); onDone(); return; }
+      if (s.status === 'FAILED') { setStatus(''); setPosting(false); toast('TikTok: ' + (s.fail_reason || 'publishing failed')); onDone(); return; }
+    } catch (e) { /* riprovo */ }
+    if (tries < 24) setTimeout(() => poll(publishId, tries + 1), 5000);
+    else { setStatus('slow'); onDone(); }
+  };
+
+  const post = async () => {
+    setPosting(true);
+    try {
+      const r = await tiktokApi({
+        action: 'publish', draft_id: draft.id, title, description, privacy_level: privacy,
+        allow_comment: allowComment, auto_add_music: autoMusic,
+        brand_organic_toggle: disclose && yourBrand, brand_content_toggle: disclose && branded,
+      });
+      setStatus('processing');
+      poll(r.publish_id);
+    } catch (e) { toast('TikTok: ' + e.message); setPosting(false); }
+  };
+
+  const label = { display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, margin: '6px 0' };
+  const muted = { fontSize: 12, color: 'var(--text3)', margin: '4px 0 0' };
+
+  return (
+    <Modal open onClose={onClose} title="Post to TikTok">
+      <div className="modal-body" style={{ maxHeight: '75vh', overflowY: 'auto' }}>
+        {!creator && !loadErr && <p style={muted}>Loading your TikTok account…</p>}
+        {loadErr && <p className="draft-error">{loadErr}. You can't post right now: please try again later or reconnect TikTok in Settings.</p>}
+        {creator && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
+            {creator.creator_avatar_url && <img src={creator.creator_avatar_url} alt="" style={{ width: 40, height: 40, borderRadius: '50%' }} />}
+            <div>
+              <div style={{ fontWeight: 600 }}>{creator.creator_nickname}</div>
+              <div style={muted}>Posting to @{creator.creator_username}</div>
+            </div>
+          </div>
+        )}
+
+        <img src={draft.generated_image_url} alt="Preview" style={{ width: '100%', borderRadius: 8, marginBottom: 12 }} />
+
+        <div className="form-group">
+          <label>Title ({title.length}/90)</label>
+          <input value={title} maxLength={90} onChange={e => setTitle(e.target.value)} />
+        </div>
+        <div className="form-group">
+          <label>Description ({description.length}/4000)</label>
+          <textarea rows={5} value={description} maxLength={4000} onChange={e => setDescription(e.target.value)} />
+        </div>
+
+        <div className="form-group">
+          <label>Who can view this post</label>
+          <select value={privacy} onChange={e => setPrivacy(e.target.value)} disabled={!creator}>
+            <option value="" disabled>Select…</option>
+            {(creator?.privacy_level_options || []).map(o => (
+              <option key={o} value={o} disabled={branded && o === 'SELF_ONLY'}>
+                {TT_PRIVACY_LABELS[o] || o}{branded && o === 'SELF_ONLY' ? ' (not available for branded content)' : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <label style={{ ...label, opacity: creator?.comment_disabled ? 0.5 : 1 }}>
+          <input type="checkbox" checked={allowComment && !creator?.comment_disabled} disabled={!creator || creator.comment_disabled} onChange={e => setAllowComment(e.target.checked)} />
+          Allow comments{creator?.comment_disabled ? ' (turned off in your TikTok settings)' : ''}
+        </label>
+        <label style={label}>
+          <input type="checkbox" checked={autoMusic} onChange={e => setAutoMusic(e.target.checked)} />
+          Add recommended music
+        </label>
+
+        <div style={{ borderTop: '1px solid var(--border)', marginTop: 12, paddingTop: 12 }}>
+          <label style={label}>
+            <input type="checkbox" checked={disclose} onChange={e => { setDisclose(e.target.checked); if (!e.target.checked) { setYourBrand(false); setBranded(false); } }} />
+            <strong>Disclose commercial content</strong>
+          </label>
+          <p style={muted}>Turn this on if this post promotes yourself, a brand, product or service.</p>
+          {disclose && (
+            <div style={{ paddingLeft: 24, marginTop: 6 }}>
+              <label style={label}>
+                <input type="checkbox" checked={yourBrand} onChange={e => setYourBrand(e.target.checked)} />
+                Your brand
+              </label>
+              <p style={muted}>You are promoting yourself or your own business.</p>
+              <label style={label}>
+                <input type="checkbox" checked={branded} onChange={e => setBranded(e.target.checked)} />
+                Branded content
+              </label>
+              <p style={muted}>You are promoting another brand or a third party.</p>
+              {!discloseOk && <p className="draft-error">You need to indicate if your content promotes yourself, a third party, or both.</p>}
+              {yourBrand && !branded && <p style={muted}>Your photo will be labeled as "Promotional content".</p>}
+              {branded && <p style={muted}>Your photo will be labeled as "Paid partnership".</p>}
+            </div>
+          )}
+        </div>
+
+        <p style={{ ...muted, marginTop: 14 }}>
+          By posting, you agree to TikTok's{' '}
+          {disclose && branded && <><a href="https://www.tiktok.com/legal/page/global/bc-policy/en" target="_blank" rel="noreferrer">Branded Content Policy</a> and </>}
+          <a href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en" target="_blank" rel="noreferrer">Music Usage Confirmation</a>.
+        </p>
+        {status === 'processing' && <p style={muted}>Your post is being processed. It can take a few minutes to appear on your TikTok profile.</p>}
+        {status === 'slow' && <p style={muted}>TikTok is still processing your post. It will appear on your profile shortly.</p>}
+        {status === 'done' && <p style={{ ...muted, color: '#4ade80' }}>Published. You can find it on your TikTok profile.</p>}
+      </div>
+      <div className="modal-footer">
+        <button className="btn" onClick={onClose}>{status ? 'Close' : 'Cancel'}</button>
+        <button className="btn btn-primary" onClick={post} disabled={!canPost}>
+          {posting && !status ? 'Posting…' : 'Post'}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 function BozzeVirali({ toast }) {
   const [drafts, setDrafts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -684,7 +851,6 @@ function BozzeVirali({ toast }) {
   const [syncProgress, setSyncProgress] = useState(null);
   const [publishing, setPublishing] = useState({});
   const [publishingFb, setPublishingFb] = useState({});
-  const [publishingTiktok, setPublishingTiktok] = useState({});
   const [edits, setEdits] = useState({});
 
   const load = useCallback(async () => {
@@ -864,22 +1030,12 @@ function BozzeVirali({ toast }) {
     load();
   };
 
+  const [tiktokDraft, setTiktokDraft] = useState(null);
   const publishTiktok = async (id) => {
-    setPublishingTiktok(p => ({ ...p, [id]: true }));
     const edit = edits[id];
-    try {
-      if (edit) await sbNew(`editorial_posts?id=eq.${id}`, { method: 'PATCH', body: edit, prefer: 'return=minimal' });
-      const res = await fetch(`${SUPABASE_URL_NEW}/functions/v1/publish-draft-tiktok`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ draft_id: id }),
-      });
-      const data = await res.json();
-      if (data.error) toast('Errore pubblicazione TikTok: ' + data.error);
-      else toast('✅ Pubblicato su TikTok!');
-    } catch (e) { toast('Errore: ' + e.message); }
-    setPublishingTiktok(p => ({ ...p, [id]: false }));
-    load();
+    if (edit) { try { await sbNew(`editorial_posts?id=eq.${id}`, { method: 'PATCH', body: edit, prefer: 'return=minimal' }); } catch (e) { /* le modifiche restano nel form */ } }
+    const d = drafts.find(x => x.id === id);
+    setTiktokDraft(d ? { ...d, ...(edit || {}) } : null);
   };
 
   const discard = async (id) => {
@@ -902,6 +1058,7 @@ function BozzeVirali({ toast }) {
 
   return (
     <div className="panel">
+      {tiktokDraft && <TikTokPostModal draft={tiktokDraft} toast={toast} onClose={() => setTiktokDraft(null)} onDone={load} />}
       <style>{`
         .draft-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px}
         .draft-card{background:var(--bg2);border:1px solid var(--border);border-radius:8px;overflow:hidden;display:flex;flex-direction:column}
@@ -1027,8 +1184,8 @@ function BozzeVirali({ toast }) {
               )}
               {d.tiktok_status !== 'published' && (
                 <div className="draft-actions">
-                  <button className="btn btn-sm" style={{ flex: 1 }} onClick={() => publishTiktok(d.id)} disabled={publishingTiktok[d.id] || d.tiktok_status === 'publishing'}>
-                    {publishingTiktok[d.id] || d.tiktok_status === 'publishing' ? 'Pubblicazione...' : 'Pubblica su TikTok'}
+                  <button className="btn btn-sm" style={{ flex: 1 }} onClick={() => publishTiktok(d.id)}>
+                    {d.tiktok_status === 'publishing' ? 'TikTok: in elaborazione · riapri' : 'Pubblica su TikTok'}
                   </button>
                 </div>
               )}
