@@ -2,6 +2,10 @@
   "buildCommand": "npm run build",
   "outputDirectory": "build",
   "framework": "create-react-app",
+  "redirects": [
+    { "source": "/privacy.html", "destination": "/privacy-policy.html", "permanent": false },
+    { "source": "/terms.html", "destination": "/termini-e-condizioni.html", "permanent": false }
+  ],
   "rewrites": [
     { "source": "/tiktok-media/:path*", "destination": "https://yczjxadbbfyluxswqjnn.supabase.co/storage/v1/object/public/tiktok-media/:path*" }
   ]

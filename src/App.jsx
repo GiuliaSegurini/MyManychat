@@ -100,7 +100,7 @@ function LoginScreen({ onLogin, externalError }) {
     <div style={{display:'flex',alignItems:'center',justifyContent:'center',height:'100vh',background:'#0f1117'}}>
       <div style={{background:'#1a1d27',padding:'40px',borderRadius:'16px',width:'360px',boxShadow:'0 8px 32px rgba(0,0,0,0.4)'}}>
         <div style={{textAlign:'center',marginBottom:'32px'}}>
-          <div style={{fontSize:'32px',marginBottom:'8px'}}>🧠</div>
+          <img src="/icon-192.png" alt="Segurini Data Lab" style={{width:'56px',height:'56px',borderRadius:'12px',marginBottom:'8px'}} />
           <h1 style={{color:'white',fontSize:'22px',fontWeight:'700',margin:0}}>Segurini Data Lab</h1>
           <p style={{color:'#888',fontSize:'14px',marginTop:'8px'}}>
             {mode === 'login' ? 'Accedi per continuare' : mode === 'forgot' ? 'Recupera la password' : 'Controlla la tua email'}
@@ -177,7 +177,7 @@ function ResetPasswordScreen({ onDone }) {
     <div style={{display:'flex',alignItems:'center',justifyContent:'center',height:'100vh',background:'#0f1117'}}>
       <div style={{background:'#1a1d27',padding:'40px',borderRadius:'16px',width:'360px',boxShadow:'0 8px 32px rgba(0,0,0,0.4)'}}>
         <div style={{textAlign:'center',marginBottom:'32px'}}>
-          <div style={{fontSize:'32px',marginBottom:'8px'}}>🧠</div>
+          <img src="/icon-192.png" alt="Segurini Data Lab" style={{width:'56px',height:'56px',borderRadius:'12px',marginBottom:'8px'}} />
           <h1 style={{color:'white',fontSize:'22px',fontWeight:'700',margin:0}}>Nuova password</h1>
         </div>
         <form onSubmit={handleSubmit}>
@@ -2007,7 +2007,7 @@ export default function App() {
     <div className="app">
       <aside className="sidebar">
         <div className="sidebar-logo">
-          <div className="logo-icon"><i className="ti ti-brand-instagram" /></div>
+          <img src="/icon-192.png" alt="" className="logo-icon" />
           <div><div className="logo-name">Segurini Data Lab</div><div className="logo-sub">Social content</div></div>
         </div>
         <nav className="sidebar-nav">
